@@ -1,0 +1,519 @@
+# AutoReel - idea likho, reel ban jaye. Ye file GitHub par APK khud banati hai.
+name: Build AutoReel APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: App ki files banao
+        run: |
+          mkdir -p app/src/main/java/com/rahul/autoreel
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "AutoReel"
+          include(":app")
+          EOF_FILE
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_FILE
+          cat > gradle.properties <<'EOF_FILE'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx3g
+          kotlin.code.style=official
+          EOF_FILE
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.rahul.autoreel"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.rahul.autoreel"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("androidx.activity:activity-ktx:1.9.3")
+              implementation("androidx.media3:media3-common:1.5.1")
+              implementation("androidx.media3:media3-effect:1.5.1")
+              implementation("androidx.media3:media3-transformer:1.5.1")
+          }
+          EOF_FILE
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
+              </queries>
+              <application
+                  android:label="AutoReel"
+                  android:icon="@android:drawable/ic_media_play"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          cat > app/src/main/java/com/rahul/autoreel/MainActivity.kt <<'EOF_FILE'
+          package com.rahul.autoreel
+
+          import android.content.ContentValues
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.LinearGradient
+          import android.graphics.Paint
+          import android.graphics.Shader
+          import android.graphics.Typeface
+          import android.media.MediaMetadataRetriever
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.MediaStore
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.UtteranceProgressListener
+          import android.text.SpannableString
+          import android.text.Spanned
+          import android.text.style.AbsoluteSizeSpan
+          import android.text.style.BackgroundColorSpan
+          import android.text.style.ForegroundColorSpan
+          import android.text.style.StyleSpan
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.Button
+          import android.widget.CheckBox
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ProgressBar
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.result.PickVisualMediaRequest
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.annotation.OptIn
+          import androidx.media3.common.MediaItem
+          import androidx.media3.common.MimeTypes
+          import androidx.media3.common.audio.ChannelMixingAudioProcessor
+          import androidx.media3.common.audio.ChannelMixingMatrix
+          import androidx.media3.common.util.UnstableApi
+          import androidx.media3.effect.OverlayEffect
+          import androidx.media3.effect.Presentation
+          import androidx.media3.effect.TextOverlay
+          import androidx.media3.effect.TextureOverlay
+          import androidx.media3.transformer.Composition
+          import androidx.media3.transformer.EditedMediaItem
+          import androidx.media3.transformer.EditedMediaItemSequence
+          import androidx.media3.transformer.Effects
+          import androidx.media3.transformer.ExportException
+          import androidx.media3.transformer.ExportResult
+          import androidx.media3.transformer.ProgressHolder
+          import androidx.media3.transformer.Transformer
+          import com.google.common.collect.ImmutableList
+          import java.io.File
+          import java.util.Locale
+
+          @OptIn(UnstableApi::class)
+          class MainActivity : ComponentActivity() {
+
+              private val main = Handler(Looper.getMainLooper())
+              private lateinit var ideaBox: EditText
+              private lateinit var mediaInfo: TextView
+              private lateinit var musicInfo: TextView
+              private lateinit var hindiBox: CheckBox
+              private lateinit var makeBtn: Button
+              private lateinit var progressBar: ProgressBar
+              private lateinit var status: TextView
+              private lateinit var openBtn: Button
+              private lateinit var shareBtn: Button
+
+              private var mediaUris: List<Uri> = emptyList()
+              private var musicUri: Uri? = null
+              private var savedUri: Uri? = null
+              private var tts: TextToSpeech? = null
+              private var ttsReady = false
+              private var transformer: Transformer? = null
+
+              private val pickMedia =
+                  registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(30)) { uris ->
+                      mediaUris = uris
+                      mediaInfo.text = if (uris.isEmpty()) "Koi photo/video nahi chuna (rangeen background lagega)"
+                      else "${uris.size} photo/video chune gaye ✔"
+                  }
+
+              private val pickMusic =
+                  registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                      musicUri = uri
+                      musicInfo.text = if (uri == null) "Background music: nahi" else "Background music chun liya ✔"
+                  }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  buildUi()
+                  tts = TextToSpeech(this) { st -> ttsReady = st == TextToSpeech.SUCCESS }
+              }
+
+              override fun onDestroy() {
+                  transformer?.cancel()
+                  tts?.shutdown()
+                  super.onDestroy()
+              }
+
+              // ---------------- UI ----------------
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun label(t: String, size: Float = 16f) = TextView(this).apply {
+                  text = t; textSize = size; setPadding(0, dp(14), 0, dp(4))
+              }
+
+              private fun buildUi() {
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(28), dp(16), dp(28))
+                  }
+                  root.addView(label("AutoReel 🎬", 28f))
+                  root.addView(label("1. Apna idea likho. Har sentence ya line = ek scene."))
+                  ideaBox = EditText(this).apply {
+                      minLines = 6
+                      gravity = Gravity.TOP or Gravity.START
+                      hint = "Jaise:\nYe hai 2026 ka sabse sasta 5G phone.\nIsmein 50MP camera hai.\nBattery 2 din chalti hai.\nFollow karo aur tech updates pao!"
+                  }
+                  root.addView(ideaBox)
+
+                  root.addView(label("2. Photos/videos chuno (optional)"))
+                  root.addView(Button(this).apply {
+                      text = "Gallery se chuno"
+                      setOnClickListener {
+                          pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                      }
+                  })
+                  mediaInfo = label("Koi photo/video nahi chuna (rangeen background lagega)", 14f)
+                  root.addView(mediaInfo)
+
+                  root.addView(label("3. Background music (optional)"))
+                  root.addView(Button(this).apply {
+                      text = "Music chuno"
+                      setOnClickListener { pickMusic.launch("audio/*") }
+                  })
+                  musicInfo = label("Background music: nahi", 14f)
+                  root.addView(musicInfo)
+
+                  hindiBox = CheckBox(this).apply { text = "Hindi awaaz"; isChecked = true }
+                  root.addView(hindiBox)
+
+                  makeBtn = Button(this).apply {
+                      text = "🎬 VIDEO BANAO"
+                      textSize = 18f
+                      setOnClickListener { startMaking() }
+                  }
+                  root.addView(makeBtn)
+
+                  progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                      max = 100; visibility = View.GONE
+                  }
+                  root.addView(progressBar)
+                  status = label("", 15f)
+                  root.addView(status)
+
+                  openBtn = Button(this).apply {
+                      text = "▶ Video dekho"; visibility = View.GONE
+                      setOnClickListener {
+                          savedUri?.let {
+                              startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(it, "video/mp4")
+                                  .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                          }
+                      }
+                  }
+                  shareBtn = Button(this).apply {
+                      text = "📤 Share / Instagram"; visibility = View.GONE
+                      setOnClickListener {
+                          savedUri?.let {
+                              val i = Intent(Intent.ACTION_SEND).setType("video/mp4")
+                                  .putExtra(Intent.EXTRA_STREAM, it)
+                                  .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                              startActivity(Intent.createChooser(i, "Share video"))
+                          }
+                      }
+                  }
+                  root.addView(openBtn)
+                  root.addView(shareBtn)
+
+                  setContentView(ScrollView(this).apply { addView(root) })
+              }
+
+              private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
+
+              private fun setBusy(busy: Boolean, msg: String) {
+                  makeBtn.isEnabled = !busy
+                  progressBar.visibility = if (busy) View.VISIBLE else View.GONE
+                  progressBar.progress = 0
+                  status.text = msg
+              }
+
+              private fun fail(msg: String) {
+                  transformer = null
+                  setBusy(false, "❌ $msg")
+              }
+
+              // ---------------- Main flow ----------------
+              private fun splitScenes(text: String): List<String> =
+                  text.split(Regex("[.!?।\\n]+")).map { it.trim() }.filter { it.length > 1 }
+
+              private fun startMaking() {
+                  val lines = splitScenes(ideaBox.text.toString())
+                  if (lines.isEmpty()) { toast("Pehle idea likho"); return }
+                  val t = tts
+                  if (t == null || !ttsReady) { toast("Awaaz engine abhi taiyar nahi, 2 second ruko"); return }
+                  openBtn.visibility = View.GONE
+                  shareBtn.visibility = View.GONE
+                  setBusy(true, "Awaaz ban rahi hai...")
+                  val lang = if (hindiBox.isChecked) Locale("hi", "IN") else Locale.US
+                  val r = t.setLanguage(lang)
+                  if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                      t.setLanguage(Locale.US)
+                      toast("Hindi awaaz phone mein nahi mili, English use ho rahi hai")
+                  }
+                  synthAll(lines) { wavs -> buildVideo(lines, wavs) }
+              }
+
+              private fun synthAll(lines: List<String>, onDone: (List<File>) -> Unit) {
+                  val t = tts ?: return
+                  val files = lines.indices.map { File(cacheDir, "line_$it.wav") }
+                  var i = 0
+                  fun next() {
+                      if (i >= lines.size) { onDone(files); return }
+                      status.text = "Awaaz ban rahi hai... (${i + 1}/${lines.size})"
+                      val res = t.synthesizeToFile(lines[i], Bundle(), files[i], "u$i")
+                      if (res != TextToSpeech.SUCCESS) fail("Awaaz nahi ban payi")
+                  }
+                  t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                      override fun onStart(utteranceId: String?) {}
+                      override fun onDone(utteranceId: String?) { main.post { i++; next() } }
+                      @Deprecated("Deprecated in Java")
+                      override fun onError(utteranceId: String?) { main.post { fail("Awaaz banane mein dikkat aayi") } }
+                  })
+                  next()
+              }
+
+              private fun durationMs(uri: Uri): Long {
+                  val r = MediaMetadataRetriever()
+                  return try {
+                      r.setDataSource(this, uri)
+                      r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                  } catch (e: Exception) {
+                      0L
+                  } finally {
+                      try { r.release() } catch (_: Exception) {}
+                  }
+              }
+
+              private fun wrap(t: String, max: Int): String {
+                  val sb = StringBuilder()
+                  var len = 0
+                  for (w in t.split(" ").filter { it.isNotBlank() }) {
+                      if (len > 0 && len + 1 + w.length > max) { sb.append('\n'); len = 0 }
+                      else if (len > 0) { sb.append(' '); len++ }
+                      sb.append(w); len += w.length
+                  }
+                  return sb.toString()
+              }
+
+              private fun sceneEffects(line: String): Effects {
+                  val text = wrap(line, 20)
+                  val s = SpannableString(text)
+                  val f = Spanned.SPAN_INCLUSIVE_INCLUSIVE
+                  s.setSpan(AbsoluteSizeSpan(72), 0, text.length, f)
+                  s.setSpan(ForegroundColorSpan(Color.WHITE), 0, text.length, f)
+                  s.setSpan(BackgroundColorSpan(0xAA000000.toInt()), 0, text.length, f)
+                  s.setSpan(StyleSpan(Typeface.BOLD), 0, text.length, f)
+                  val overlay: TextureOverlay = TextOverlay.createStaticTextOverlay(s)
+                  return Effects(
+                      listOf(),
+                      listOf(
+                          Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP),
+                          OverlayEffect(ImmutableList.of(overlay))
+                      )
+                  )
+              }
+
+              private fun makeBackgrounds(n: Int): List<File> {
+                  val colors = intArrayOf(
+                      0xFF1A237E.toInt(), 0xFF4A148C.toInt(), 0xFF004D40.toInt(),
+                      0xFFB71C1C.toInt(), 0xFF0D47A1.toInt(), 0xFF263238.toInt()
+                  )
+                  return (0 until n).map { i ->
+                      val f = File(cacheDir, "bg_$i.jpg")
+                      val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+                      val paint = Paint().apply {
+                          shader = LinearGradient(0f, 0f, 1080f, 1920f, colors[i % colors.size], Color.BLACK, Shader.TileMode.CLAMP)
+                      }
+                      Canvas(bmp).drawRect(0f, 0f, 1080f, 1920f, paint)
+                      f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                      bmp.recycle()
+                      f
+                  }
+              }
+
+              private fun buildVideo(lines: List<String>, wavs: List<File>) {
+                  status.text = "Video jud raha hai..."
+                  try {
+                      val videoItems = mutableListOf<EditedMediaItem>()
+                      val voiceItems = mutableListOf<EditedMediaItem>()
+                      val bgFiles = if (mediaUris.isEmpty()) makeBackgrounds(lines.size) else emptyList()
+
+                      lines.forEachIndexed { i, line ->
+                          val wavUri = Uri.fromFile(wavs[i])
+                          var need = durationMs(wavUri)
+                          if (need <= 0) need = 2500
+                          voiceItems += EditedMediaItem.Builder(MediaItem.fromUri(wavUri)).build()
+
+                          val effects = sceneEffects(line)
+                          val src: Uri
+                          val mime: String
+                          if (mediaUris.isEmpty()) {
+                              src = Uri.fromFile(bgFiles[i]); mime = MimeTypes.IMAGE_JPEG
+                          } else {
+                              src = mediaUris[i % mediaUris.size]
+                              mime = contentResolver.getType(src) ?: "video/mp4"
+                          }
+
+                          if (mime.startsWith("image/")) {
+                              val mi = MediaItem.Builder().setUri(src).setMimeType(mime).setImageDurationMs(need).build()
+                              videoItems += EditedMediaItem.Builder(mi).setFrameRate(30).setEffects(effects).build()
+                          } else {
+                              // Clip chhoti ho to repeat karo, lambi ho to kaat do
+                              val clipLen = maxOf(durationMs(src), 500L)
+                              var remaining = need
+                              while (remaining > 0) {
+                                  val take = minOf(clipLen, remaining)
+                                  val mi = MediaItem.Builder().setUri(src)
+                                      .setClippingConfiguration(
+                                          MediaItem.ClippingConfiguration.Builder().setEndPositionMs(take).build()
+                                      ).build()
+                                  videoItems += EditedMediaItem.Builder(mi).setRemoveAudio(true).setEffects(effects).build()
+                                  remaining -= take
+                              }
+                          }
+                      }
+
+                      val seqs = mutableListOf(
+                          EditedMediaItemSequence(videoItems),
+                          EditedMediaItemSequence(voiceItems)
+                      )
+                      musicUri?.let { m ->
+                          val mix = ChannelMixingAudioProcessor()
+                          mix.putChannelMixingMatrix(ChannelMixingMatrix.create(1, 1).scaleBy(0.15f))
+                          mix.putChannelMixingMatrix(ChannelMixingMatrix.create(2, 2).scaleBy(0.15f))
+                          val musicItem = EditedMediaItem.Builder(MediaItem.fromUri(m))
+                              .setEffects(Effects(listOf(mix), listOf())).build()
+                          seqs += EditedMediaItemSequence(listOf(musicItem), true)
+                      }
+                      val composition = Composition.Builder(seqs).build()
+
+                      val out = File(cacheDir, "reel.mp4")
+                      out.delete()
+                      val tr = Transformer.Builder(this)
+                          .setVideoMimeType(MimeTypes.VIDEO_H264)
+                          .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                          .addListener(object : Transformer.Listener {
+                              override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                  transformer = null
+                                  saveToGallery(out)
+                              }
+                              override fun onError(
+                                  composition: Composition, exportResult: ExportResult, exportException: ExportException
+                              ) {
+                                  fail("Video banane mein error: ${exportException.message}")
+                              }
+                          }).build()
+                      transformer = tr
+                      tr.start(composition, out.absolutePath)
+                      pollProgress()
+                  } catch (e: Exception) {
+                      fail("Error: ${e.message}")
+                  }
+              }
+
+              private fun pollProgress() {
+                  val holder = ProgressHolder()
+                  main.post(object : Runnable {
+                      override fun run() {
+                          val tr = transformer ?: return
+                          if (tr.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                              progressBar.progress = holder.progress
+                              status.text = "Video jud raha hai... ${holder.progress}%"
+                          }
+                          main.postDelayed(this, 500)
+                      }
+                  })
+              }
+
+              private fun saveToGallery(file: File) {
+                  try {
+                      val values = ContentValues().apply {
+                          put(MediaStore.Video.Media.DISPLAY_NAME, "AutoReel_${System.currentTimeMillis()}.mp4")
+                          put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                          put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/AutoReel")
+                      }
+                      val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                          ?: throw Exception("Gallery mein jagah nahi mili")
+                      contentResolver.openOutputStream(uri)?.use { o -> file.inputStream().use { it.copyTo(o) } }
+                      savedUri = uri
+                      setBusy(false, "✅ Video ban gaya! Gallery > Movies > AutoReel mein save hai.")
+                      openBtn.visibility = View.VISIBLE
+                      shareBtn.visibility = View.VISIBLE
+                  } catch (e: Exception) {
+                      fail("Save nahi hua: ${e.message}")
+                  }
+              }
+          }
+          EOF_FILE
+
+      - name: APK build karo
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: APK download ke liye rakho
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoReel-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
